@@ -8,22 +8,15 @@
 
 **电脑用 `adb` 发起调用，Titan_1 上的原生 `recognize` 做推理，再把 JSONL 结果返回电脑。** 不安装 APK，也不在电脑上执行推理。这里的入口接受 WAV 文件；模型内部仍然逐块流式解码，命令行返回整条 WAV 的最终转写。
 
-**准备运行包：** 本仓库只发布文档。下面的 `$pkg` 要指向已编译好的 Android ARM64 MNN FP32 包，包含 `recognize`、`lib/` 和 `model/`；其中 `model/` 放三份 `.mnn` 和 `tokens.txt`。官方原始 ONNX 模型的下载入口见[模型文件一节](#用模型文件核对接口)；原始 ONNX 不能直接传给这个 MNN 程序。
+**下载运行包：** 从 [GitHub Release v0.1.0](https://github.com/dr3334/zipformer-edge-notes/releases/tag/v0.1.0) 下载 Android ARM64 ZIP。里面已有 `recognize`、MNN 库、FP32 三件套、词表和示例 WAV；不用另外下载或转换模型。建议先看 [ADB 快速开始](QUICKSTART.md)。
 
-以下是 PowerShell 示例。`adb -d` 选择唯一一台 USB 安卓设备；连接了多台时改用 `adb -s <序列号>`。
+解压后在能看到 `recognize` 的目录运行以下命令。`adb -d` 选择唯一一台 USB 安卓设备；连接了多台时改用 `adb -s <序列号>`。要求设备 ABI 包含 `arm64-v8a`；程序以 Android 10（API 29）为构建目标，已在 Titan_1 的 Android 16 上验证。
 
-```powershell
-$pkg = '<已编译的 MNN FP32 运行包目录>'
-$dst = '/data/local/tmp/zipformer-small-mnn-fp32'
-
-# 首次部署到独立目录；已经按同样目录部署过，可跳过这一段。
-adb -d shell "mkdir -p $dst"
-adb -d push "$pkg\recognize" "$pkg\lib" "$pkg\model" "$dst/"
-adb -d shell "chmod 755 $dst/recognize"
-
-# 每次传入待识别的 16 kHz、单声道 PCM16 WAV。
-adb -d push '.\input.wav' "$dst/input.wav"
-adb -d shell "cd $dst && printf '%s\n' input.wav > input.list && LD_LIBRARY_PATH=./lib ./recognize model input.list 1 1 0"
+```sh
+adb devices -l
+adb -d shell "mkdir -p /data/local/tmp/zipformer-edge-v0.1.0"
+adb -d push recognize lib model sample.wav sample.list /data/local/tmp/zipformer-edge-v0.1.0/
+adb -d shell "cd /data/local/tmp/zipformer-edge-v0.1.0 && chmod 755 recognize && LD_LIBRARY_PATH=./lib ./recognize model sample.list 1 1 0"
 ```
 
 主机程序调用最后一条命令后，读取 `kind == "wav"` 的 JSON 行，`text` 是转写，`ms` 是设备内处理耗时。三个数字参数依次是线程数、每条 WAV 重复次数和预热条数。
@@ -131,4 +124,4 @@ MTK 比同轮 ORT CPU FP32 少用 **6.4%** 的处理时间、少占 **78.3 MiB**
 
 换默认版之前，先用相同的设备端原生入口逐条比较中英文短句和长流转写；短句汇总 WER/CER 持平，不能替代长流检查。若后续接入麦克风或普通 APK，再单独测首字、端点延迟和持续功耗，并确认 NPU 版实际调用 MDLA。
 
-本目录发布源码导读与实验摘要。模型权重和可运行的上游代码从文中相应链接获取。
+运行包的第三方来源和许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。原始 ONNX 权重和可阅读的上游源码见上文链接。
