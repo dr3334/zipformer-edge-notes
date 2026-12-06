@@ -2,7 +2,31 @@
 
 `2023-02-16 small` 是 k2-fsa 发布的初代 Zipformer 中英流式 **RNN-T** 模型。理解它最直接的办法是跟着**一块音频**跑一遍：看新特征如何和上一块的缓存一起进入 encoder，再看 decoder 和 joiner 怎么决定当前帧是否发出 token。本文记录的是顶层 **32 帧步长**版本，不是同归档的 64/96 帧变体，也不是 MNN 官方发布的 `2023-02-20` 权重。
 
-**首版听写 APK 推荐 `02-16 small / MNN CPU FP32`。** 在目标真机的 Demo 库路径上，快喂 RTF 为 **0.06984**；同批 36 条规范化转写与 ONNX FP32 基线一致，又不依赖 MTK NPU 驱动。若安装包体积成为硬约束，优先复测 **ncnn 原配置**；若目标是继续提速，先验证 **MNN Arm82 FP16** 的长流转写，再考虑替换默认版。[各版本与选型](#titan_1-实测版本与选型)
+**Titan_1 的 ADB 调用默认推荐 `02-16 small / MNN CPU FP32`。** 在目标真机的 Demo 库路径上，快喂 RTF 为 **0.06984**；同批 36 条规范化转写与 ONNX FP32 基线一致，又不依赖 MTK NPU 驱动。若部署空间成为硬约束，优先复测 **ncnn 原配置**；若目标是继续提速，先验证 **MNN Arm82 FP16** 的长流转写，再考虑替换默认版。[各版本与选型](#titan_1-实测版本与选型)
+
+## 用电脑的 ADB client 调用安卓设备
+
+**电脑用 `adb` 发起调用，Titan_1 上的原生 `recognize` 做推理，再把 JSONL 结果返回电脑。** 不安装 APK，也不在电脑上执行推理。这里的入口接受 WAV 文件；模型内部仍然逐块流式解码，命令行返回整条 WAV 的最终转写。
+
+**准备运行包：** 本仓库只发布文档。下面的 `$pkg` 要指向已编译好的 Android ARM64 MNN FP32 包，包含 `recognize`、`lib/` 和 `model/`；其中 `model/` 放三份 `.mnn` 和 `tokens.txt`。官方原始 ONNX 模型的下载入口见[模型文件一节](#用模型文件核对接口)；原始 ONNX 不能直接传给这个 MNN 程序。
+
+以下是 PowerShell 示例。`adb -d` 选择唯一一台 USB 安卓设备；连接了多台时改用 `adb -s <序列号>`。
+
+```powershell
+$pkg = '<已编译的 MNN FP32 运行包目录>'
+$dst = '/data/local/tmp/zipformer-small-mnn-fp32'
+
+# 首次部署到独立目录；已经按同样目录部署过，可跳过这一段。
+adb -d shell "mkdir -p $dst"
+adb -d push "$pkg\recognize" "$pkg\lib" "$pkg\model" "$dst/"
+adb -d shell "chmod 755 $dst/recognize"
+
+# 每次传入待识别的 16 kHz、单声道 PCM16 WAV。
+adb -d push '.\input.wav' "$dst/input.wav"
+adb -d shell "cd $dst && printf '%s\n' input.wav > input.list && LD_LIBRARY_PATH=./lib ./recognize model input.list 1 1 0"
+```
+
+主机程序调用最后一条命令后，读取 `kind == "wav"` 的 JSON 行，`text` 是转写，`ms` 是设备内处理耗时。三个数字参数依次是线程数、每条 WAV 重复次数和预热条数。
 
 ## 从音频到文字
 
@@ -93,7 +117,7 @@ MTK 比同轮 ORT CPU FP32 少用 **6.4%** 的处理时间、少占 **78.3 MiB**
 
 | 版本 | 真机 RTF ↓ | 选型建议 |
 | --- | ---: | --- |
-| **MNN CPU FP32** | **0.06984**（Demo 库） | **首版 APK 默认**。110.25 MiB，36 条短句与 ONNX FP32 基线规范化后相同。 |
+| **MNN CPU FP32** | **0.06984**（Demo 库） | **ADB 运行默认**。110.25 MiB，36 条短句与 ONNX FP32 基线规范化后相同。 |
 | MNN encoder W8 权重 | 0.05219（Demo 库） | **体积备选**。只压 encoder 权重，模型与词表 57.16 MiB；同轮英语 other WER 从 25.24% 升到 26.21%。W8 不等于 INT8 算术。 |
 | MNN encoder Arm82 FP16 算术 | 0.04170（原生低精度同轮） | **优先研究的 CPU 提速候选**。36/36 条短句与本后端 FP32 相同，但两条长流分别有 4、11 处转写编辑，暂不替换默认版。 |
 | MNN encoder W8A8 动态 INT8 | **0.03499**（同一原生低精度轮） | **已测速度最快，暂不交付**。仅 27/36 条短句相同，两条长流分别有 5、18 处转写编辑。适用的 encoder 算子实测走 ARM I8MM；decoder 和 joiner 保持 FP32。 |
@@ -105,6 +129,6 @@ MTK 比同轮 ORT CPU FP32 少用 **6.4%** 的处理时间、少占 **78.3 MiB**
 
 原 Demo 的 **`2023-02-20`** 是另一个模型，不参与同一权重的精度对照。它在同一 Demo 库的 RTF 是 **0.14365**，模型加词表 **281.66 MiB**；这一小批样本里英语 WER 更低，但普通话 CER 更高。
 
-换默认版之前，先在实际 APK 内做同条件回归：逐条比较中英文短句和长流转写，并测麦克风首字、端点延迟和持续功耗。短句汇总 WER/CER 持平，不能替代长流检查；NPU 版本还要确认 APK 在目标固件上确实调用了 MDLA。
+换默认版之前，先用相同的设备端原生入口逐条比较中英文短句和长流转写；短句汇总 WER/CER 持平，不能替代长流检查。若后续接入麦克风或普通 APK，再单独测首字、端点延迟和持续功耗，并确认 NPU 版实际调用 MDLA。
 
 本目录发布源码导读与实验摘要。模型权重和可运行的上游代码从文中相应链接获取。
